@@ -1,0 +1,70 @@
+[package]
+name = "voxtral-mlx"
+version = "0.1.0"
+edition = "2021"
+description = "Voxtral Mini 4B Realtime - native Rust + MLX (Apple Silicon) speech-to-text"
+license = "Apache-2.0"
+
+[dependencies]
+# MLX (Apple's ML framework) bindings. Pinned to a git rev (not the crates.io
+# 0.25.3 release, which trails `main` and lacks some nn/quantization features
+# used here) so the build doesn't shift under us mid-port.
+mlx-rs = { git = "https://github.com/oxideai/mlx-rs" }
+
+# HuggingFace Hub snapshot download/cache access (shares ~/.cache/huggingface
+# with the Python voxmlx install, so the already-downloaded model is reused).
+hf-hub = { version = "0.4", default-features = false, features = ["ureq"] }
+
+# Weight loading / config parsing
+safetensors = "0.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Audio processing (copied alongside src/audio/, deps match)
+hound = "3.5"
+rubato = "1.0"
+rustfft = "6.4"
+audioadapter-buffers = "2.0"
+num-complex = "0.4"
+
+# Tekken BPE tokenizer (copied alongside src/tokenizer/)
+tiktoken-rs = "0.9"
+base64 = "0.22"
+rustc-hash = "1.1"
+
+# CLI + utilities
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Live microphone capture (--live). Cross-platform (CoreAudio/ALSA/WASAPI);
+# always available, unlike the server deps below. `ctrlc` gives --live a
+# clean Ctrl+C shutdown that still runs StreamSession::flush.
+cpal = "0.18"
+ctrlc = "3"
+
+# HTTP + WebSocket streaming server (--server), gated behind the `server`
+# feature so the base CLI (--file/--live) doesn't pull in an async runtime
+# or HTTP stack at all. axum serves both the WS streaming endpoint and the
+# batch multipart-upload endpoint on the same port/router.
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "macros"] }
+axum = { version = "0.8.9", features = ["ws", "multipart"], optional = true }
+
+[features]
+server = ["dep:tokio", "dep:axum"]
+
+[dev-dependencies]
+approx = "0.5"
+tempfile = "3.24"
+ndarray = "0.16"
+ndarray-npy = "0.9"
+
+[[bin]]
+name = "voxtral-mlx"
+path = "src/bin/voxtral-mlx/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

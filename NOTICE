@@ -1,0 +1,5 @@
+voxtral-mlx-rs
+
+This project's tokenizer/ and audio/ modules are copied and adapted from
+voxtral-mini-realtime-rs (https://github.com/TrevorS/voxtral-mini-realtime-rs),
+licensed under the Apache License, Version 2.0. See LICENSE.
