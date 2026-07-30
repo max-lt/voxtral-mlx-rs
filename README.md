@@ -1,6 +1,6 @@
 # voxtral-mlx-rs
 
-Native Rust port of [Mistral's Voxtral Mini 4B Realtime](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602) speech-to-text model, running on Apple Silicon via [MLX](https://github.com/ml-explore/mlx) (through the [`mlx-rs`](https://github.com/oxideai/mlx-rs) bindings) — no Python dependency.
+Native Rust port of [Mistral's Voxtral Mini 4B Realtime](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602) speech-to-text model, running on Apple Silicon via [MLX](https://github.com/ml-explore/mlx) (through the [`mlx-rs`](https://github.com/oxideai/mlx-rs) bindings).
 
 Ported from `voxmlx` (the Python/MLX reference implementation, installed via `pip install voxmlx`) against the pre-quantized checkpoint [`mlx-community/Voxtral-Mini-4B-Realtime-6bit`](https://huggingface.co/mlx-community/Voxtral-Mini-4B-Realtime-6bit).
 
