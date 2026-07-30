@@ -213,6 +213,21 @@ impl VoxtralRealtime {
     /// EOS check; `VoxtralTokenizer::decode` additionally ignores any stray
     /// special tokens like Python's `SpecialTokenPolicy.IGNORE`).
     pub fn transcribe_tokens(&mut self, mel: &Array, temperature: f32) -> Result<Vec<u32>> {
+        self.transcribe_tokens_biased(mel, temperature, &[])
+    }
+
+    /// Like [`Self::transcribe_tokens`], with an additive logit bias: each
+    /// `(token_id, bias)` pair is added to that token's logit at every
+    /// decode step before sampling — the local analogue of the Mistral
+    /// API's `context_bias` vocabulary nudging. Values around 2-5 nudge;
+    /// large values effectively force the token whenever it is plausible.
+    /// Ids outside the vocab are ignored.
+    pub fn transcribe_tokens_biased(
+        &mut self,
+        mel: &Array,
+        temperature: f32,
+        logit_bias: &[(u32, f32)],
+    ) -> Result<Vec<u32>> {
         let audio_embeds = self.encode(mel)?; // [N_audio, 3072]
         let n_audio = audio_embeds.shape()[0];
 
@@ -238,7 +253,21 @@ impl VoxtralRealtime {
         let logits = self
             .language_model
             .forward(&prefix_embeds, &t_cond, true, &mut caches)?;
-        let mut y = Self::sample(&logits, temperature)?;
+
+        let bias = if logit_bias.is_empty() {
+            None
+        } else {
+            let vocab = *logits.shape().last().expect("logits have a vocab dim") as usize;
+            let mut values = vec![0f32; vocab];
+            for &(id, b) in logit_bias {
+                if let Some(slot) = values.get_mut(id as usize) {
+                    *slot += b;
+                }
+            }
+            Some(Array::from_slice(&values, &[vocab as i32]))
+        };
+
+        let mut y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
 
         // Autoregressive loop. Faithfully replicates generate.py's one-step
         // lag: `y` (fed this step) is the token appended/checked; `next_y`
@@ -255,7 +284,7 @@ impl VoxtralRealtime {
             let logits = self
                 .language_model
                 .forward(&step_embed, &t_cond, false, &mut caches)?;
-            let next_y = Self::sample(&logits, temperature)?;
+            let next_y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
 
             let token_id: u32 = y.item();
             if token_id == EOS_TOKEN {
@@ -270,9 +299,21 @@ impl VoxtralRealtime {
     }
 
     fn sample(logits: &Array, temperature: f32) -> Result<Array, Exception> {
+        Self::sample_biased(logits, temperature, None)
+    }
+
+    fn sample_biased(
+        logits: &Array,
+        temperature: f32,
+        bias: Option<&Array>,
+    ) -> Result<Array, Exception> {
         // logits: [1, L, vocab] -> use the last position, matching Python's
         // `logits[0, -1:]`.
         let last = logits.index((0, -1, ..));
+        let last = match bias {
+            Some(b) => last.add(b)?,
+            None => last,
+        };
         if temperature <= 0.0 {
             argmax_axis(&last, -1, None)
         } else {
