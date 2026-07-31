@@ -17,7 +17,7 @@ use voxtral_mlx::audio::LiveResampler;
 use voxtral_mlx::model::session::StreamSession;
 use voxtral_mlx::tokenizer::VoxtralTokenizer;
 
-use crate::common::load_model;
+use voxtral_mlx::loader::load_model;
 
 fn print_tokens(tokenizer: &VoxtralTokenizer, tokens: &[u32]) {
     if tokens.is_empty() {

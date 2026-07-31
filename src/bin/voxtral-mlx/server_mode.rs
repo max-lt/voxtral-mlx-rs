@@ -32,17 +32,15 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
-use mlx_rs::Array;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
-use voxtral_mlx::audio::{self, mel::MelSpectrogram};
+use voxtral_mlx::audio;
+use voxtral_mlx::loader::{load_model, mel_array};
 use voxtral_mlx::model::generate::VoxtralRealtime;
 use voxtral_mlx::model::session::StreamSession;
 use voxtral_mlx::tokenizer::VoxtralTokenizer;
-
-use crate::common::load_model;
 
 type SessionId = u64;
 type JobResult = Result<String, String>;
@@ -141,10 +139,7 @@ fn run_worker(
                 respond,
             } => {
                 let result = (|| -> anyhow::Result<String> {
-                    let t = mel_frames.len();
-                    let n_mels = mel_frames.first().context("empty audio")?.len();
-                    let flat: Vec<f32> = mel_frames.into_iter().flatten().collect();
-                    let mel = Array::from_slice(&flat, &[t as i32, n_mels as i32]).transpose()?;
+                    let mel = mel_array(mel_frames)?;
                     let tokens = model.transcribe_tokens(&mel, temperature)?;
                     Ok(decode(&tokenizer, &tokens))
                 })()
@@ -304,13 +299,8 @@ async fn batch_handler(
     }
     let bytes = file_bytes.ok_or_else(|| bad_request("missing 'file' field".to_string()))?;
 
-    let mel_frames = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Vec<f32>>> {
-        let raw = audio::load_wav_bytes(&bytes)?;
-        let resampled = audio::resample_to_16k(&raw)?;
-        let padded = audio::pad_audio(&resampled, &audio::PadConfig::voxtral());
-        Ok(MelSpectrogram::voxtral().compute_log(&padded.samples))
-    })
-    .await
+    let mel_frames = tokio::task::spawn_blocking(move || audio::log_mel_frames(&bytes))
+        .await
     .map_err(|e| internal_error(e.to_string()))?
     .map_err(|e| bad_request(e.to_string()))?;
 

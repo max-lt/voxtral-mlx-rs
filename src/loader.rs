@@ -1,13 +1,15 @@
-//! Shared model/tokenizer loading for all three CLI modes (`--file`,
-//! `--live`, `--server`).
+//! Weights resolution and model loading, shared by the CLI and library
+//! consumers.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-use voxtral_mlx::model::config::VoxtralConfig;
-use voxtral_mlx::model::generate::VoxtralRealtime;
-use voxtral_mlx::model::weights::WeightMap;
-use voxtral_mlx::tokenizer::VoxtralTokenizer;
+use mlx_rs::Array;
+
+use crate::model::config::VoxtralConfig;
+use crate::model::generate::VoxtralRealtime;
+use crate::model::weights::WeightMap;
+use crate::tokenizer::VoxtralTokenizer;
 
 /// `weights`: a local HF snapshot directory, or a HuggingFace repo id to
 /// download (cached under ~/.cache/huggingface, shared with any local
@@ -32,8 +34,7 @@ pub fn resolve_weights_dir(weights: &str) -> Result<PathBuf> {
 }
 
 /// Loads the model + tokenizer once, for reuse across as many
-/// transcriptions/sessions as the caller needs — this is the whole point
-/// of `--live`/`--server` over re-invoking `--file` per utterance.
+/// transcriptions/sessions as the caller needs.
 pub fn load_model(weights: &str) -> Result<(VoxtralRealtime, VoxtralTokenizer)> {
     let snapshot = resolve_weights_dir(weights)?;
     let config =
@@ -55,4 +56,15 @@ pub fn load_model(weights: &str) -> Result<(VoxtralRealtime, VoxtralTokenizer)> 
         VoxtralTokenizer::from_file(snapshot.join("tekken.json")).context("load tekken.json")?;
 
     Ok((model, tokenizer))
+}
+
+/// `[T][n_mels]` log-mel frames → the `[n_mels, T]` input
+/// [`VoxtralRealtime::transcribe_tokens`] expects. Split from
+/// [`crate::audio::log_mel_frames`] so the Array can be built on the
+/// model-owning thread while the frames are computed elsewhere.
+pub fn mel_array(frames: Vec<Vec<f32>>) -> Result<Array> {
+    let t = frames.len();
+    let n_mels = frames.first().context("empty audio")?.len();
+    let flat: Vec<f32> = frames.into_iter().flatten().collect();
+    Ok(Array::from_slice(&flat, &[t as i32, n_mels as i32]).transpose()?)
 }
