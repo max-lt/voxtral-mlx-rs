@@ -342,6 +342,18 @@ async fn run_async(weights: String, port: u16, temp: f32) -> Result<()> {
     let app = Router::new()
         .route("/v1/audio/transcriptions/realtime", get(ws_handler))
         .route("/v1/audio/transcriptions", post(batch_handler))
+        // Browser/webview clients (e.g. a Tauri GUI) fetch cross-origin;
+        // without this header WebKit rejects the response.
+        .layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async {
+                let mut resp = next.run(req).await;
+                resp.headers_mut().insert(
+                    "access-control-allow-origin",
+                    axum::http::HeaderValue::from_static("*"),
+                );
+                resp
+            },
+        ))
         .with_state(state);
 
     let listener = TcpListener::bind(("0.0.0.0", port))
