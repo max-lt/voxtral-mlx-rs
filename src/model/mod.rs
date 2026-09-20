@@ -2,6 +2,7 @@ pub mod adapter;
 pub mod cache;
 pub mod config;
 pub mod decoder;
+pub mod encode;
 pub mod encoder;
 pub mod generate;
 pub mod rotating_cache;

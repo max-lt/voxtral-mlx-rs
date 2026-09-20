@@ -229,6 +229,17 @@ impl VoxtralRealtime {
         logit_bias: &[(u32, f32)],
     ) -> Result<Vec<u32>> {
         let audio_embeds = self.encode(mel)?; // [N_audio, 3072]
+        self.transcribe_tokens_from_embeds(&audio_embeds, temperature, logit_bias)
+    }
+
+    /// Batch decode over audio embeddings the caller already holds, so an
+    /// encoder that ran during the capture still gives batch-quality text.
+    pub fn transcribe_tokens_from_embeds(
+        &mut self,
+        audio_embeds: &Array,
+        temperature: f32,
+        logit_bias: &[(u32, f32)],
+    ) -> Result<Vec<u32>> {
         let n_audio = audio_embeds.shape()[0];
 
         // t_cond uses n_delay_tokens ONLY (not n_left_pad, not prefix_len).
