@@ -8,7 +8,7 @@
 //! `DecoderAttention`/`LanguageModel::forward` work with either.
 
 use mlx_rs::error::Exception;
-use mlx_rs::ops::concatenate_axis;
+use mlx_rs::ops::concatenate;
 use mlx_rs::Array;
 
 /// Sequence axis in the cached [B, n_kv_heads, seq_len, head_dim] layout.
@@ -43,8 +43,8 @@ impl KvCache {
     ) -> Result<(Array, Array), Exception> {
         let (all_keys, all_values) = match (&self.keys, &self.values) {
             (Some(k), Some(v)) => (
-                concatenate_axis(&[k, &keys], SEQ_AXIS)?,
-                concatenate_axis(&[v, &values], SEQ_AXIS)?,
+                concatenate(&[k, &keys], SEQ_AXIS)?,
+                concatenate(&[v, &values], SEQ_AXIS)?,
             ),
             _ => (keys, values),
         };

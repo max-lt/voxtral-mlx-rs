@@ -6,10 +6,8 @@ description = "Voxtral Mini 4B Realtime - native Rust + MLX (Apple Silicon) spee
 license = "Apache-2.0"
 
 [dependencies]
-# MLX (Apple's ML framework) bindings. Pinned to a git rev (not the crates.io
-# 0.25.3 release, which trails `main` and lacks some nn/quantization features
-# used here) so the build doesn't shift under us mid-port.
-mlx-rs = { git = "https://github.com/oxideai/mlx-rs" }
+# MLX (Apple's ML framework) bindings.
+mlx-rs = "0.32"
 
 # HuggingFace Hub snapshot download/cache access (shares ~/.cache/huggingface
 # with the Python voxmlx install, so the already-downloaded model is reused).

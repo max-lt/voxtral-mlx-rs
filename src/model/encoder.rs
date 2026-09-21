@@ -22,7 +22,7 @@ use mlx_rs::fast::{scaled_dot_product_attention, ScaledDotProductAttentionMask};
 use mlx_rs::module::Module;
 use mlx_rs::nn::{self, QuantizedLinear, RmsNorm};
 use mlx_rs::ops::indexing::IndexOp;
-use mlx_rs::ops::{concatenate_axis, pad};
+use mlx_rs::ops::{concatenate, pad};
 use mlx_rs::Array;
 
 use super::config::VoxtralConfig;
@@ -69,7 +69,7 @@ impl CausalConv1d {
     /// for this call", not anything carried over from before.
     fn forward_step(&self, x: &Array, tail: Option<&Array>) -> Result<(Array, Array), Exception> {
         let padded = match tail {
-            Some(t) => concatenate_axis(&[t, x], 1)?,
+            Some(t) => concatenate(&[t, x], 1)?,
             None => pad(x, &[(0, 0), (self.padding_total, 0), (0, 0)], None, None)?,
         };
 
@@ -443,7 +443,7 @@ mod tests {
 
         // Batch reference: single shot over the concatenation (L == S, the
         // already-validated path).
-        let x_full = concatenate_axis(&[&x1, &x2], 1).unwrap();
+        let x_full = concatenate(&[&x1, &x2], 1).unwrap();
         let batch_out = enc.layers[0].attention.forward(&x_full).unwrap();
         let batch_tail = batch_out.index((.., l1.., ..));
 
@@ -530,7 +530,7 @@ mod tests {
         let (step2_out, _, _) = enc
             .forward_step(&mel2, Some(&conv1_tail), Some(&conv2_tail), &mut cache)
             .unwrap();
-        let streaming_out = concatenate_axis(&[&step1_out, &step2_out], 1).unwrap();
+        let streaming_out = concatenate(&[&step1_out, &step2_out], 1).unwrap();
 
         assert_eq!(batch_out.shape(), streaming_out.shape());
 

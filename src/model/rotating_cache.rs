@@ -3,7 +3,7 @@
 //! Ported from `voxmlx/cache.py::RotatingKVCache`.
 
 use mlx_rs::error::Exception;
-use mlx_rs::ops::{concatenate_axis, indexing::IndexMutOp, indexing::IndexOp};
+use mlx_rs::ops::{concatenate, indexing::IndexMutOp, indexing::IndexOp};
 use mlx_rs::Array;
 
 use super::cache::KvCache;
@@ -54,7 +54,7 @@ fn trim(trim_size: i32, v: &Array, extra: Option<&Array>) -> Result<Array, Excep
         v.clone()
     };
     match extra {
-        Some(e) => concatenate_axis(&[&trimmed, e], SEQ_AXIS),
+        Some(e) => concatenate(&[&trimmed, e], SEQ_AXIS),
         None => Ok(trimmed),
     }
 }
@@ -150,8 +150,8 @@ impl RotatingKvCache {
                 .as_dtype(dtype)?;
             match (&self.keys, &self.values) {
                 (Some(k), Some(v)) => {
-                    self.keys = Some(concatenate_axis(&[k, &new_k], SEQ_AXIS)?);
-                    self.values = Some(concatenate_axis(&[v, &new_v], SEQ_AXIS)?);
+                    self.keys = Some(concatenate(&[k, &new_k], SEQ_AXIS)?);
+                    self.values = Some(concatenate(&[v, &new_v], SEQ_AXIS)?);
                 }
                 _ => {
                     self.keys = Some(new_k);

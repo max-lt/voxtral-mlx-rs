@@ -10,7 +10,7 @@
 //! bottleneck width of `AdaptiveNorm`'s internal MLP.
 
 use mlx_rs::error::Exception;
-use mlx_rs::ops::{arange, concatenate_axis};
+use mlx_rs::ops::{arange, concatenate};
 use mlx_rs::Array;
 
 pub struct TimeEmbedding {
@@ -30,6 +30,6 @@ impl TimeEmbedding {
     pub fn forward(&self, t: f32) -> Result<Array, Exception> {
         let t_arr = Array::from_f32(t).reshape(&[1, 1])?;
         let emb = t_arr.multiply(&self.inv_freq)?; // [1, dim/2]
-        concatenate_axis(&[&emb.cos()?, &emb.sin()?], -1)
+        concatenate(&[&emb.cos()?, &emb.sin()?], -1)
     }
 }

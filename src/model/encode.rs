@@ -7,7 +7,7 @@
 //! text quality for latency.
 
 use anyhow::Result;
-use mlx_rs::ops::concatenate_axis;
+use mlx_rs::ops::concatenate;
 use mlx_rs::Array;
 
 use crate::audio::MelSpectrogram;
@@ -125,7 +125,7 @@ impl StreamEncoder {
             // decoder's first item() call, after the capture has ended.
             embeds.eval()?;
             self.audio_embeds = Some(match self.audio_embeds.take() {
-                Some(existing) => concatenate_axis(&[&existing, &embeds], 0)?,
+                Some(existing) => concatenate(&[&existing, &embeds], 0)?,
                 None => embeds,
             });
         }

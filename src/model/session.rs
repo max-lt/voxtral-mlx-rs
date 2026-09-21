@@ -11,7 +11,7 @@
 //! many concurrent sessions.
 
 use anyhow::Result;
-use mlx_rs::ops::concatenate_axis;
+use mlx_rs::ops::concatenate;
 use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::Array;
 
@@ -136,7 +136,7 @@ impl StreamSession {
         }
 
         if let Some(y) = self.y.take() {
-            let token_id: u32 = y.item();
+            let token_id: u32 = y.item_cast();
             if token_id != EOS_TOKEN {
                 tokens.push(token_id);
             }
@@ -174,7 +174,7 @@ impl StreamSession {
 
         if let Some(embeds) = new_embeds {
             self.audio_embeds = Some(match self.audio_embeds.take() {
-                Some(existing) => concatenate_axis(&[&existing, &embeds], 0)?,
+                Some(existing) => concatenate(&[&existing, &embeds], 0)?,
                 None => embeds,
             });
         }
@@ -279,7 +279,7 @@ impl StreamSession {
             let logits = model.decode_step(&step_embed, &self.t_cond, false, decoder_cache)?;
             let next_y = VoxtralRealtime::sample_token(&logits, self.temperature)?;
 
-            let token_id: u32 = y.item();
+            let token_id: u32 = y.item_cast();
             if token_id == EOS_TOKEN {
                 self.y = None;
                 self.decoder_cache = None;

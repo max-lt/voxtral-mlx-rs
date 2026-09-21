@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use mlx_rs::error::Exception;
-use mlx_rs::ops::concatenate_axis;
+use mlx_rs::ops::concatenate;
 use mlx_rs::ops::indexing::{argmax_axis, IndexOp};
 use mlx_rs::Array;
 
@@ -138,7 +138,7 @@ impl VoxtralRealtime {
         let x = x.index(0); // [N_conv2, enc_dim]
 
         let x = match ds_buf {
-            Some(buf) => concatenate_axis(&[&buf, &x], 0)?,
+            Some(buf) => concatenate(&[&buf, &x], 0)?,
             None => x,
         };
 
@@ -297,7 +297,7 @@ impl VoxtralRealtime {
                 .forward(&step_embed, &t_cond, false, &mut caches)?;
             let next_y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
 
-            let token_id: u32 = y.item();
+            let token_id: u32 = y.item_cast();
             if token_id == EOS_TOKEN {
                 break;
             }
