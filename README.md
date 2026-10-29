@@ -78,32 +78,6 @@ cargo test --lib -- --test-threads=1
 
 Not a concern for the CLI binary itself, which does single-threaded sequential inference.
 
-### `mlx-rs`'s `RotaryPositionalEncoding::forward` corrupts values for length-1 sequences with a non-zero offset
-
-This is the one real bug found while building this port, and it lives in `mlx-rs` itself (not fixed upstream as of this writing — see `src/model/decoder.rs`/`encoder.rs` for the workaround).
-
-**Symptom:** the model got stuck predicting the `[STREAMING_PAD]` special token forever, on every audio file, regardless of content. Every intermediate tensor (mel, encoder output, audio embeddings, prefill logits) matched the Python reference almost exactly (bf16-level rounding only) — the bug only showed up starting at the *second* decode step (the first single-token incremental step after prefill), and every check based on tensor shape passed, since only the *values* were wrong, not the shapes.
-
-**Root cause:** `RotaryPositionalEncoding::forward` internally does:
-
-```rust
-let x = x.reshape(&[-1, x.dim(-2), x.dim(-1)])?;  // collapse [B, heads, L, head_dim] -> 3D
-let x = crate::fast::rope(x, ...)?;
-x.reshape(shape)                                    // restore original shape
-```
-
-For a query/key tensor produced by `.reshape(...).transpose_axes(&[0, 2, 1, 3])` (i.e. non-contiguous in memory), this reshape-collapse-then-restore silently scrambles values — but only when `L == 1` and `offset != 0`, i.e. exactly the shape used on every incremental decode step after the first. Python's own `mx.fast.rope(q, ...)` is called directly on the 4D tensor with no such reshape, so it never hits this.
-
-**Fix applied here:** call the raw op directly, bypassing the wrapper:
-
-```rust
-let q = mlx_rs::fast::rope(&q, head_dim, /* traditional */ true, rope_theta, /* scale */ 1.0, offset, None)?;
-```
-
-Isolated by dumping intermediate tensor stats (mean/min/max) from both the Rust port and an instrumented copy of the Python reference at every pipeline stage, on the same input, until the exact divergence point was found (pre-rope matched, post-rope didn't).
-
-If you're using `mlx-rs` for any other incremental-decoding (growing KV cache) model, check whether you're affected — this isn't specific to Voxtral.
-
 ### Streaming and batch transcription can diverge on the same audio
 
 Not a bug — feeding identical audio through `--file` (batch) versus `--live`/`--server` (streaming) can produce a slightly different transcription, because they aren't bit-identical computations even on the same weights.

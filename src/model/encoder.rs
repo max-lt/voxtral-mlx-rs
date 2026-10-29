@@ -90,7 +90,7 @@ struct EncoderAttention {
     n_heads: i32,
     head_dim: i32,
     scale: f32,
-    rope_theta: f32,
+    rope: nn::Rope,
     q_proj: QuantizedLinear,
     k_proj: QuantizedLinear,
     v_proj: QuantizedLinear,
@@ -109,7 +109,12 @@ impl EncoderAttention {
             n_heads,
             head_dim,
             scale: (head_dim as f32).powf(-0.5),
-            rope_theta,
+            rope: nn::Rope {
+                dimensions: head_dim,
+                traditional: true,
+                base: rope_theta,
+                scale: 1.0,
+            },
             q_proj: w.quantized_linear(&format!("{prefix}.q_proj"))?,
             k_proj: w.quantized_linear(&format!("{prefix}.k_proj"))?,
             v_proj: w.quantized_linear(&format!("{prefix}.v_proj"))?,
@@ -138,13 +143,8 @@ impl EncoderAttention {
             .reshape(&[b, l, self.n_heads, self.head_dim])?
             .transpose_axes(&[0, 2, 1, 3])?;
 
-        // Direct raw op call, not nn::RotaryPositionalEncoding::forward — see
-        // decoder.rs's DecoderAttention::forward for why (its internal
-        // reshape-to-3D wrapper was found to scramble values for L=1 non-zero
-        // offset calls; not currently known to matter here since encoder
-        // offset is always 0, but kept consistent/direct regardless).
-        let q = mlx_rs::fast::rope(&q, self.head_dim, true, self.rope_theta, 1.0, 0, None)?;
-        let k = mlx_rs::fast::rope(&k, self.head_dim, true, self.rope_theta, 1.0, 0, None)?;
+        let q = self.rope.forward(&q)?;
+        let k = self.rope.forward(&k)?;
 
         let out = scaled_dot_product_attention(
             &q,
@@ -167,9 +167,7 @@ impl EncoderAttention {
     /// "causal-aligned-to-the-end": query `i` (0-indexed within this new
     /// chunk) may attend to key `j` iff `j <= offset + i`. This is verified
     /// (not assumed) against a single-shot batch call in
-    /// `tests::streaming_attention_matches_batch_causal_mask` before this
-    /// method is used for anything else, given this project's history of
-    /// `mlx-rs` convenience-wrapper bugs (see decoder.rs's RoPE writeup).
+    /// `tests::streaming_attention_matches_batch_causal_mask`.
     fn forward_step<C: Cache>(&mut self, x: &Array, cache: &mut C) -> Result<Array, Exception> {
         let shape = x.shape();
         let (b, l) = (shape[0], shape[1]);
@@ -191,8 +189,8 @@ impl EncoderAttention {
             .transpose_axes(&[0, 2, 1, 3])?;
 
         let offset = cache.offset();
-        let q = mlx_rs::fast::rope(&q, self.head_dim, true, self.rope_theta, 1.0, offset, None)?;
-        let k = mlx_rs::fast::rope(&k, self.head_dim, true, self.rope_theta, 1.0, offset, None)?;
+        let q = self.rope.forward((&q, offset))?;
+        let k = self.rope.forward((&k, offset))?;
 
         let (k, v) = cache.update_and_fetch(k, v)?;
 
@@ -497,11 +495,10 @@ mod tests {
     /// immediately after the first layer's attention call (not a gradual
     /// 26-layer accumulation), while repeating the *same* batch call twice
     /// is bit-deterministic. This is the same class of shape-dependent
-    /// floating-point non-associativity as any GPU matmul/reduction; it is
-    /// not the RoPE-wrapper class of bug (which produced order-of-magnitude
-    /// garbage, not sub-percent noise). The real correctness gate is
-    /// decoded-token equivalence end-to-end (see `session.rs` streaming vs
-    /// batch test), which is robust to noise at this level.
+    /// floating-point non-associativity as any GPU matmul/reduction. The real
+    /// correctness gate is decoded-token equivalence end-to-end (see
+    /// `session.rs` streaming vs batch test), which is robust to noise at
+    /// this level.
     #[test]
     fn streaming_forward_step_matches_batch_forward() {
         let snapshot = find_snapshot();

@@ -21,7 +21,7 @@ pub struct DecoderAttention {
     n_kv_heads: i32,
     head_dim: i32,
     scale: f32,
-    rope_theta: f32,
+    rope: nn::Rope,
     q_proj: QuantizedLinear,
     k_proj: QuantizedLinear,
     v_proj: QuantizedLinear,
@@ -42,7 +42,12 @@ impl DecoderAttention {
             n_kv_heads,
             head_dim,
             scale: (head_dim as f32).powf(-0.5),
-            rope_theta,
+            rope: nn::Rope {
+                dimensions: head_dim,
+                traditional: true,
+                base: rope_theta,
+                scale: 1.0,
+            },
             q_proj: w.quantized_linear(&format!("{prefix}.q_proj"))?,
             k_proj: w.quantized_linear(&format!("{prefix}.k_proj"))?,
             v_proj: w.quantized_linear(&format!("{prefix}.v_proj"))?,
@@ -80,18 +85,8 @@ impl DecoderAttention {
             .transpose_axes(&[0, 2, 1, 3])?;
 
         let offset = cache.offset();
-        // Call the raw fast::rope op directly on the 4D [B,heads,L,head_dim]
-        // array (matching Python's `mx.fast.rope(q, ...)` exactly) rather
-        // than going through `nn::RotaryPositionalEncoding::forward`, which
-        // internally reshapes to 3D (collapsing B/heads) before calling the
-        // native op and reshapes back — that reshape, applied to the
-        // non-contiguous array produced by `transpose_axes`, scrambles values
-        // for L=1 non-zero-offset calls (i.e. every single-step decode call
-        // after the first): isolated by comparing pre/post-rope stats against
-        // the Python reference, which matched before rope and diverged hugely
-        // after, pointing squarely at this wrapper's reshape.
-        let q = mlx_rs::fast::rope(&q, self.head_dim, true, self.rope_theta, 1.0, offset, None)?;
-        let k = mlx_rs::fast::rope(&k, self.head_dim, true, self.rope_theta, 1.0, offset, None)?;
+        let q = self.rope.forward((&q, offset))?;
+        let k = self.rope.forward((&k, offset))?;
 
         let (k, v) = cache.update_and_fetch(k, v)?;
 

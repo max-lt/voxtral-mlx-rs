@@ -1,13 +1,13 @@
 [package]
 name = "voxtral-mlx"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Voxtral Mini 4B Realtime - native Rust + MLX (Apple Silicon) speech-to-text"
 license = "Apache-2.0"
 
 [dependencies]
 # MLX (Apple's ML framework) bindings.
-mlx-rs = "0.32"
+mlx-rs = "0.33"
 
 # HuggingFace Hub snapshot download/cache access (shares ~/.cache/huggingface
 # with the Python voxmlx install, so the already-downloaded model is reused).
