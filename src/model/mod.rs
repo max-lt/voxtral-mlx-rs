@@ -1,7 +1,7 @@
 pub mod activation;
 pub mod adapter;
-pub mod cache;
 pub mod config;
+pub mod decode;
 pub mod decoder;
 pub mod encode;
 pub mod encoder;

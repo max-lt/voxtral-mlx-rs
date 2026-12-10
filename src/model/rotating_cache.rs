@@ -1,23 +1,14 @@
-//! Cache abstraction shared between batch (`KvCache`) and streaming
-//! (`RotatingKvCache`) decoding, plus the streaming ring-buffer cache itself.
-//! Ported from `voxmlx/cache.py::RotatingKVCache`.
+//! Cache abstraction of the attention layers, plus the ring-buffer cache
+//! itself. Ported from `voxmlx/cache.py::RotatingKVCache`.
 
 use mlx_rs::error::Exception;
 use mlx_rs::ops::{concatenate, indexing::IndexMutOp, indexing::IndexOp};
 use mlx_rs::Array;
 
-use super::cache::KvCache;
-
 /// Sequence axis in the cached `[B, n_kv_heads, seq_len, head_dim]` layout.
 const SEQ_AXIS: i32 = 2;
 
-/// Common interface `DecoderAttention`/`EncoderAttention` need from a cache,
-/// implemented by both the batch (`KvCache`, growing-concat, never wraps)
-/// and streaming (`RotatingKvCache`, true ring buffer) variants — mirrors
-/// Python's `DecoderAttention`/`EncoderAttention` being agnostic to which
-/// cache shape (`RotatingKVCache` is used everywhere in the reference, even
-/// for the "batch" path — this crate's `KvCache` is a deliberate
-/// simplification since batch mode never needs to wrap or trim).
+/// Common interface `DecoderAttention`/`EncoderAttention` need from a cache.
 pub trait Cache {
     /// Total tokens cached so far — the RoPE position offset for the next
     /// chunk appended (read *before* `update_and_fetch`).
@@ -27,20 +18,6 @@ pub trait Cache {
     /// return the keys/values to attend over for this call.
     fn update_and_fetch(&mut self, keys: Array, values: Array)
         -> Result<(Array, Array), Exception>;
-}
-
-impl Cache for KvCache {
-    fn offset(&self) -> i32 {
-        KvCache::offset(self)
-    }
-
-    fn update_and_fetch(
-        &mut self,
-        keys: Array,
-        values: Array,
-    ) -> Result<(Array, Array), Exception> {
-        KvCache::update_and_fetch(self, keys, values)
-    }
 }
 
 /// Drop the first `trim_size` entries along the sequence axis (clamped to

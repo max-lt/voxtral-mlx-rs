@@ -10,6 +10,7 @@ use mlx_rs::Array;
 
 use super::adapter::AudioLanguageAdapter;
 use super::config::VoxtralConfig;
+use super::decode::StreamDecoder;
 use super::decoder::LanguageModel;
 use super::encoder::CausalWhisperEncoder;
 use super::rotating_cache::RotatingKvCache;
@@ -242,79 +243,19 @@ impl VoxtralRealtime {
         logit_bias: &[(u32, f32)],
     ) -> Result<Vec<u32>> {
         let n_audio = audio_embeds.shape()[0];
-
-        // t_cond uses n_delay_tokens ONLY (not n_left_pad, not prefix_len).
-        let gates = self.gates(N_DELAY_TOKENS as f32)?;
-
-        let prefix_len = PREFIX_LEN;
-        if n_audio < prefix_len as i32 {
+        if n_audio < PREFIX_LEN as i32 {
             anyhow::bail!(
-                "audio too short: {n_audio} embeddings < prefix_len {prefix_len} (check padding)"
+                "audio too short: {n_audio} embeddings < prefix_len {PREFIX_LEN} (check padding)"
             );
         }
-        let text_embeds = self.prefix_text_embeds()?; // [prefix_len, dim]
-
-        let audio_prefix = audio_embeds.index((..prefix_len as i32, ..));
-        let prefix_embeds = text_embeds.add(audio_prefix)?;
-        let dim = prefix_embeds.shape()[1];
-        let prefix_embeds = prefix_embeds.reshape(&[1, prefix_len as i32, dim])?;
-
-        let mut caches = self.language_model.new_caches();
-
-        // Prefill.
-        let logits = self
-            .language_model
-            .forward(&prefix_embeds, &gates, true, &mut caches)?;
-
-        let bias = if logit_bias.is_empty() {
-            None
-        } else {
-            let vocab = *logits.shape().last().expect("logits have a vocab dim") as usize;
-            let mut values = vec![0f32; vocab];
-            for &(id, b) in logit_bias {
-                if let Some(slot) = values.get_mut(id as usize) {
-                    *slot += b;
-                }
-            }
-            Some(Array::from_slice(&values, &[vocab as i32]))
-        };
-
-        let mut y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
-
-        // Autoregressive loop. Faithfully replicates generate.py's one-step
-        // lag: `y` (fed this step) is the token appended/checked; `next_y`
-        // (predicted from this step) becomes `y` for the next iteration. The
-        // very last `next_y` (predicted from the final audio embedding) is
-        // computed but never used, matching Python exactly.
-        let mut output_tokens = Vec::new();
-        for pos in prefix_len..(n_audio as usize) {
-            let token_embed = self.language_model.embed(&y.reshape(&[1, 1])?)?; // [1,1,dim]
-            let token_embed = token_embed.index((0, 0)); // [dim]
-            let audio_embed = audio_embeds.index(pos as i32); // [dim]
-            let step_embed = token_embed.add(audio_embed)?.reshape(&[1, 1, dim])?;
-
-            let logits = self
-                .language_model
-                .forward(&step_embed, &gates, false, &mut caches)?;
-            let next_y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
-
-            let token_id: u32 = y.item_cast();
-            if token_id == EOS_TOKEN {
-                break;
-            }
-            output_tokens.push(token_id);
-
-            y = next_y;
-        }
-
-        Ok(output_tokens)
+        StreamDecoder::new(self, temperature, logit_bias)?.push(self, audio_embeds)
     }
 
     fn sample(logits: &Array, temperature: f32) -> Result<Array, Exception> {
         Self::sample_biased(logits, temperature, None)
     }
 
-    fn sample_biased(
+    pub(crate) fn sample_biased(
         logits: &Array,
         temperature: f32,
         bias: Option<&Array>,

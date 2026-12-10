@@ -74,7 +74,7 @@ impl StreamEncoder {
     }
 
     /// End of capture: append the same right pad as the batch path, then
-    /// return every audio embedding. None when nothing was fed.
+    /// return the audio embeddings not taken yet. None when nothing was fed.
     pub fn finish(mut self, model: &mut VoxtralRealtime) -> Result<Option<Array>> {
         if !self.started {
             return Ok(None);
@@ -94,6 +94,11 @@ impl StreamEncoder {
         self.encode_step(model, &tail)?;
 
         Ok(self.audio_embeds.take())
+    }
+
+    /// The audio embeddings produced since the last call.
+    pub fn take_embeds(&mut self) -> Option<Array> {
+        self.audio_embeds.take()
     }
 
     fn encode_step(&mut self, model: &mut VoxtralRealtime, chunk: &[f32]) -> Result<()> {

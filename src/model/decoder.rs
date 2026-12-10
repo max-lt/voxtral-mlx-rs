@@ -13,7 +13,6 @@ use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::Array;
 
 use super::activation::gelu;
-use super::cache::KvCache;
 use super::config::VoxtralConfig;
 use super::rotating_cache::{Cache, RotatingKvCache};
 use super::weights::WeightMap;
@@ -268,10 +267,6 @@ impl LanguageModel {
         self.embed_tokens.as_linear(&h)
     }
 
-    pub fn new_caches(&self) -> Vec<KvCache> {
-        (0..self.layers.len()).map(|_| KvCache::new()).collect()
-    }
-
     /// One `RotatingKvCache` per layer, for streaming sessions — mirrors
     /// `stream.py`'s `cache = [RotatingKVCache(sliding_window) for _ in
     /// range(n_layers)]` (`sliding_window = 8192` there).
@@ -310,7 +305,7 @@ mod tests {
             WeightMap::load(snapshot.join("model.safetensors"), q.group_size, q.bits).unwrap();
 
         let mut lm = LanguageModel::load(&mut w, &config).unwrap();
-        let mut caches = lm.new_caches();
+        let mut caches = lm.new_stream_caches(8192);
 
         let time_embed = TimeEmbedding::new(config.dim, 10000.0).unwrap();
         let t_cond = time_embed.forward(6.0).unwrap();
