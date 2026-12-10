@@ -54,9 +54,9 @@ fn trim(trim_size: i32, v: &Array, extra: Option<&Array>) -> Result<Array, Excep
 ///
 /// `_temporal_order` (un-rotating a wrapped buffer before a concat-append)
 /// is intentionally NOT implemented: in this codebase's actual usage the
-/// encoder cache (`max_size=100_000`) is only ever driven via the concat
-/// path (chunks are always whole multiples of 4 conv2 frames) and never
-/// wraps for any realistic session length, while the decoder cache
+/// encoder cache is only ever driven via the concat path (chunks are always
+/// whole multiples of 4 conv2 frames), which trims and never wraps, while
+/// the decoder cache
 /// (`max_size=8192`) only concat-appends once (the initial prefill, on a
 /// fresh cache) and is reset wholesale on EOS — so a multi-token append
 /// never lands on an already-wrapped single-token cache. Preserve that

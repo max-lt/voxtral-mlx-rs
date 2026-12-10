@@ -8,9 +8,9 @@
 //! `forward_conv_step`/incremental state is streaming-only and out of scope,
 //! see plan).
 //!
-//! `sliding_window` (750, from config) is intentionally NOT implemented as an
-//! attention mask: the Python reference stores it but never applies it —
-//! `forward_transformer`/`__call__` always pass the bare `"causal"` mask.
+//! Each position reads itself and the `sliding_window - 1` positions before
+//! it (750 frames, 15 s), as Mistral's vLLM encoder does. `voxmlx` passes a
+//! plain causal mask; with that, the text stops after about 23 s of audio.
 //!
 //! Per-projection bias pattern (verified against checkpoint, opposite of the
 //! decoder's all-no-bias): attention q/v/o have a real bias, k does not;
@@ -124,7 +124,7 @@ impl EncoderAttention {
     }
 
     /// No cache, no GQA: offset is always 0, kv heads == q heads.
-    fn forward(&mut self, x: &Array) -> Result<Array, Exception> {
+    fn forward(&mut self, x: &Array, mask: Option<&Array>) -> Result<Array, Exception> {
         let shape = x.shape();
         let (b, l) = (shape[0], shape[1]);
 
@@ -147,14 +147,8 @@ impl EncoderAttention {
         let q = self.rope.forward(&q)?;
         let k = self.rope.forward(&k)?;
 
-        let out = scaled_dot_product_attention(
-            &q,
-            &k,
-            &v,
-            self.scale,
-            ScaledDotProductAttentionMask::Causal,
-            None,
-        )?;
+        let mask = mask.map_or(ScaledDotProductAttentionMask::Causal, Into::into);
+        let out = scaled_dot_product_attention(&q, &k, &v, self.scale, mask, None)?;
         let out = out.transpose_axes(&[0, 2, 1, 3])?.reshape(&[b, l, -1])?;
         self.o_proj.forward(&out)
     }
@@ -169,7 +163,12 @@ impl EncoderAttention {
     /// chunk) may attend to key `j` iff `j <= offset + i`. This is verified
     /// (not assumed) against a single-shot batch call in
     /// `tests::streaming_attention_matches_batch_causal_mask`.
-    fn forward_step<C: Cache>(&mut self, x: &Array, cache: &mut C) -> Result<Array, Exception> {
+    fn forward_step<C: Cache>(
+        &mut self,
+        x: &Array,
+        mask: Option<&Array>,
+        cache: &mut C,
+    ) -> Result<Array, Exception> {
         let shape = x.shape();
         let (b, l) = (shape[0], shape[1]);
 
@@ -195,14 +194,8 @@ impl EncoderAttention {
 
         let (k, v) = cache.update_and_fetch(k, v)?;
 
-        let out = scaled_dot_product_attention(
-            &q,
-            &k,
-            &v,
-            self.scale,
-            ScaledDotProductAttentionMask::Causal,
-            None,
-        )?;
+        let mask = mask.map_or(ScaledDotProductAttentionMask::Causal, Into::into);
+        let out = scaled_dot_product_attention(&q, &k, &v, self.scale, mask, None)?;
         let out = out.transpose_axes(&[0, 2, 1, 3])?.reshape(&[b, l, -1])?;
         self.o_proj.forward(&out)
     }
@@ -260,18 +253,35 @@ impl EncoderLayer {
         })
     }
 
-    fn forward(&mut self, x: &Array) -> Result<Array, Exception> {
-        let x = x.add(self.attention.forward(&self.attn_norm.forward(x)?)?)?;
+    fn forward(&mut self, x: &Array, mask: Option<&Array>) -> Result<Array, Exception> {
+        let x = x.add(self.attention.forward(&self.attn_norm.forward(x)?, mask)?)?;
         x.add(self.mlp.forward(&self.ffn_norm.forward(&x)?)?)
     }
 
-    fn forward_step<C: Cache>(&mut self, x: &Array, cache: &mut C) -> Result<Array, Exception> {
+    fn forward_step<C: Cache>(
+        &mut self,
+        x: &Array,
+        mask: Option<&Array>,
+        cache: &mut C,
+    ) -> Result<Array, Exception> {
         let x = x.add(
             self.attention
-                .forward_step(&self.attn_norm.forward(x)?, cache)?,
+                .forward_step(&self.attn_norm.forward(x)?, mask, cache)?,
         )?;
         x.add(self.mlp.forward(&self.ffn_norm.forward(&x)?)?)
     }
+}
+
+/// True where each of the last `l` of `s` positions may read a key: itself
+/// and the `window - 1` keys before it.
+fn window_mask(l: i32, s: i32, window: i32) -> Array {
+    let mut allowed = Vec::with_capacity(l as usize * s as usize);
+    for query in s - l..s {
+        for key in 0..s {
+            allowed.push(key <= query && key > query - window);
+        }
+    }
+    Array::from_slice(&allowed, &[l, s])
 }
 
 pub struct CausalWhisperEncoder {
@@ -279,6 +289,7 @@ pub struct CausalWhisperEncoder {
     conv2: CausalConv1d,
     layers: Vec<EncoderLayer>,
     norm: RmsNorm,
+    window: i32,
 }
 
 impl CausalWhisperEncoder {
@@ -304,6 +315,7 @@ impl CausalWhisperEncoder {
             conv2,
             layers,
             norm,
+            window: enc.sliding_window,
         })
     }
 
@@ -316,19 +328,18 @@ impl CausalWhisperEncoder {
         let x = gelu(&self.conv1.forward(&x)?)?;
         let mut x = gelu(&self.conv2.forward(&x)?)?;
 
+        let l = x.shape()[1];
+        let mask = (l > self.window).then(|| window_mask(l, l, self.window));
         for layer in &mut self.layers {
-            x = layer.forward(&x)?;
+            x = layer.forward(&x, mask.as_ref())?;
         }
         self.norm.forward(&x)
     }
 
-    /// One per-layer cache, sized to match Python's streaming encoder cache
-    /// (`max_size=100_000` — in practice never wraps for a realistic session
-    /// length, since conv2's 4x downsample means an hours-long utterance is
-    /// still far short of 100k encoder-token positions).
+    /// One cache per layer, bounded to the attention window.
     pub fn new_stream_caches(&self) -> Vec<RotatingKvCache> {
         (0..self.layers.len())
-            .map(|_| RotatingKvCache::new(100_000))
+            .map(|_| RotatingKvCache::new(self.window))
             .collect()
     }
 
@@ -359,8 +370,13 @@ impl CausalWhisperEncoder {
         let (conv2_out, new_conv2_tail) = self.conv2.forward_step(&x, conv2_tail)?;
         let mut x = gelu(&conv2_out)?;
 
+        // The cache keeps `window - 1` old keys, so every new position after
+        // the first reads too many of them without a mask.
+        let l = x.shape()[1];
+        let s = cache[0].offset().min(self.window - 1) + l;
+        let mask = (s > self.window).then(|| window_mask(l, s, self.window));
         for (layer, layer_cache) in self.layers.iter_mut().zip(cache.iter_mut()) {
-            x = layer.forward_step(&x, layer_cache)?;
+            x = layer.forward_step(&x, mask.as_ref(), layer_cache)?;
         }
         let x = self.norm.forward(&x)?;
         Ok((x, new_conv1_tail, new_conv2_tail))
@@ -443,7 +459,7 @@ mod tests {
         // Batch reference: single shot over the concatenation (L == S, the
         // already-validated path).
         let x_full = concatenate(&[&x1, &x2], 1).unwrap();
-        let batch_out = enc.layers[0].attention.forward(&x_full).unwrap();
+        let batch_out = enc.layers[0].attention.forward(&x_full, None).unwrap();
         let batch_tail = batch_out.index((.., l1.., ..));
 
         // Streaming: two incremental calls sharing one cache (L1 != S1,
@@ -451,11 +467,11 @@ mod tests {
         let mut cache = RotatingKvCache::new(100_000);
         let _ = enc.layers[0]
             .attention
-            .forward_step(&x1, &mut cache)
+            .forward_step(&x1, None, &mut cache)
             .unwrap();
         let step2_out = enc.layers[0]
             .attention
-            .forward_step(&x2, &mut cache)
+            .forward_step(&x2, None, &mut cache)
             .unwrap();
 
         let batch_flat = batch_tail.as_dtype(mlx_rs::Dtype::Float32).unwrap();
@@ -530,26 +546,74 @@ mod tests {
             .unwrap();
         let streaming_out = concatenate(&[&step1_out, &step2_out], 1).unwrap();
 
-        assert_eq!(batch_out.shape(), streaming_out.shape());
-
-        let batch_flat = batch_out.as_dtype(mlx_rs::Dtype::Float32).unwrap();
-        let batch_data = batch_flat.as_slice::<f32>();
-        let stream_flat = streaming_out.as_dtype(mlx_rs::Dtype::Float32).unwrap();
-        let stream_data = stream_flat.as_slice::<f32>();
-
-        let mut sq_err = 0.0f64;
-        let mut sq_norm = 0.0f64;
-        for (a, b) in batch_data.iter().zip(stream_data.iter()) {
-            sq_err += ((a - b) as f64).powi(2);
-            sq_norm += (*a as f64).powi(2);
-        }
-        let rel_l2_error = (sq_err / sq_norm).sqrt();
+        let rel_l2_error = relative_l2_error(&batch_out, &streaming_out);
         println!(
             "relative L2 error between batch and streaming full-encoder forward: {rel_l2_error}"
         );
         assert!(
             rel_l2_error < 0.02,
             "streaming encoder diverges from batch reference: relative_l2_error={rel_l2_error}"
+        );
+    }
+
+    fn relative_l2_error(reference: &Array, other: &Array) -> f64 {
+        assert_eq!(reference.shape(), other.shape());
+        let a = reference.as_dtype(mlx_rs::Dtype::Float32).unwrap();
+        let b = other.as_dtype(mlx_rs::Dtype::Float32).unwrap();
+
+        let mut sq_err = 0.0f64;
+        let mut sq_norm = 0.0f64;
+        for (a, b) in a.as_slice::<f32>().iter().zip(b.as_slice::<f32>()) {
+            sq_err += ((a - b) as f64).powi(2);
+            sq_norm += (*a as f64).powi(2);
+        }
+        (sq_err / sq_norm).sqrt()
+    }
+
+    /// A window shorter than the input, so the batch mask and the trimmed
+    /// streaming cache both apply. The second chunk is longer than the window.
+    #[test]
+    fn streaming_window_matches_batch_window() {
+        let snapshot = find_snapshot();
+        let config = VoxtralConfig::from_file(snapshot.join("config.json")).unwrap();
+        let q = config.quantization.as_ref().unwrap();
+        let mut w =
+            WeightMap::load(snapshot.join("model.safetensors"), q.group_size, q.bits).unwrap();
+        let mut enc = CausalWhisperEncoder::load(&mut w, &config).unwrap();
+        enc.window = 8;
+
+        let n_mels = config
+            .multimodal
+            .whisper_model_args
+            .encoder_args
+            .audio_encoding_args
+            .num_mel_bins as i32;
+        let chunks = [8, 24, 16, 8];
+        let mel = normal::<f32>(&[n_mels, chunks.iter().sum()], None, None, None).unwrap();
+
+        let batch_out = enc.forward(&mel).unwrap();
+
+        let mut cache = enc.new_stream_caches();
+        let mut tails: Option<(Array, Array)> = None;
+        let mut outputs = Vec::new();
+        let mut start = 0;
+        for len in chunks {
+            let chunk = mel.index((.., start..start + len));
+            let (conv1_tail, conv2_tail) = tails.as_ref().map(|(a, b)| (a, b)).unzip();
+            let (out, conv1_tail, conv2_tail) = enc
+                .forward_step(&chunk, conv1_tail, conv2_tail, &mut cache)
+                .unwrap();
+            outputs.push(out);
+            tails = Some((conv1_tail, conv2_tail));
+            start += len;
+        }
+        let streaming_out = concatenate(&outputs.iter().collect::<Vec<_>>(), 1).unwrap();
+
+        let rel_l2_error = relative_l2_error(&batch_out, &streaming_out);
+        println!("relative L2 error between batch and streaming windowed encoder: {rel_l2_error}");
+        assert!(
+            rel_l2_error < 0.02,
+            "windowed streaming encoder diverges from batch: relative_l2_error={rel_l2_error}"
         );
     }
 }

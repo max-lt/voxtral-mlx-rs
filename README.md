@@ -26,6 +26,8 @@ On an Apple M5 Max (128GB), warm disk cache, release build:
 
 Batch (`--file`) output matches the Python reference exactly (word-for-word, including its hallucinations) on every test file checked. See "Known issues" below for why streaming (`--live`/`--server`) isn't held to that same bit-exact bar.
 
+The encoder applies the `sliding_window` of the model configuration (750 frames, 15 s). `voxmlx` does not. For audio longer than 15 s, the output is different from the `voxmlx` output.
+
 ## Build
 
 Requires full Xcode (not just Command Line Tools) for the Metal shader compiler, plus the "Metal Toolchain" component on recent Xcode versions:

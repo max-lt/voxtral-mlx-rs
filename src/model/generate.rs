@@ -101,8 +101,7 @@ impl VoxtralRealtime {
     }
 
     /// One `RotatingKvCache` per encoder layer, for a fresh streaming
-    /// session (`max_size=100_000`, matching `CausalWhisperEncoder`'s own
-    /// sizing — see `encoder.rs::new_stream_caches`).
+    /// session.
     pub fn new_stream_encoder_caches(&self) -> Vec<RotatingKvCache> {
         self.encoder.new_stream_caches()
     }

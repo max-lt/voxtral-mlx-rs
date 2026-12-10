@@ -37,10 +37,7 @@ pub struct EncoderArgs {
     pub use_biases: bool,
     pub rope_theta: f32,
     pub norm_eps: f32,
-    /// Declared in config but NOT enforced as an attention mask anywhere in
-    /// the reference implementation (plain causal SDPA is used regardless) —
-    /// do not implement windowing based on this value. See plan Risks.
-    #[allow(dead_code)]
+    /// Keys an encoder position reads, itself included.
     pub sliding_window: i32,
 }
 
