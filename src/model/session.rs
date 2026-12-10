@@ -30,7 +30,7 @@ pub struct StreamSession {
     // Fixed for the session's lifetime (recomputed on reset only insofar as
     // they don't change — kept as plain fields, matching `stream.py`'s
     // module-level `t_cond`/`text_embeds`, computed once outside the loop).
-    t_cond: Array,
+    gates: Vec<Array>,
     text_embeds: Array, // [PREFIX_LEN, dim]
 
     // Incremental encoder state.
@@ -58,7 +58,7 @@ impl StreamSession {
         Ok(Self {
             temperature,
             mel: MelSpectrogram::voxtral(),
-            t_cond: model.time_cond(N_DELAY_TOKENS as f32)?,
+            gates: model.gates(N_DELAY_TOKENS as f32)?,
             text_embeds: model.prefix_text_embeds()?,
             audio_tail: None,
             conv1_tail: None,
@@ -212,7 +212,7 @@ impl StreamSession {
             let prefix_embeds = prefix_embeds.reshape(&[1, PREFIX_LEN as i32, dim])?;
 
             let logits =
-                model.decode_step(&prefix_embeds, &self.t_cond, true, &mut decoder_cache)?;
+                model.decode_step(&prefix_embeds, &self.gates, true, &mut decoder_cache)?;
             self.y = Some(VoxtralRealtime::sample_token(&logits, self.temperature)?);
             self.decoder_cache = Some(decoder_cache);
 
@@ -276,7 +276,7 @@ impl StreamSession {
                 .decoder_cache
                 .as_mut()
                 .expect("decode_steps called before prefill");
-            let logits = model.decode_step(&step_embed, &self.t_cond, false, decoder_cache)?;
+            let logits = model.decode_step(&step_embed, &self.gates, false, decoder_cache)?;
             let next_y = VoxtralRealtime::sample_token(&logits, self.temperature)?;
 
             let token_id: u32 = y.item_cast();

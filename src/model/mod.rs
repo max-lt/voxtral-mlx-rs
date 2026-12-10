@@ -1,3 +1,4 @@
+pub mod activation;
 pub mod adapter;
 pub mod cache;
 pub mod config;

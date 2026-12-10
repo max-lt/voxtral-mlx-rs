@@ -170,9 +170,10 @@ impl VoxtralRealtime {
         self.language_model.embed(ids)
     }
 
-    /// `t_cond` for a given delay-token count, exposed for `StreamSession`.
-    pub fn time_cond(&self, n_delay_tokens: f32) -> Result<Array, Exception> {
-        self.time_embedding.forward(n_delay_tokens)
+    /// The decoder's FiLM gates for a given delay-token count.
+    pub fn gates(&mut self, n_delay_tokens: f32) -> Result<Vec<Array>, Exception> {
+        let t_cond = self.time_embedding.forward(n_delay_tokens)?;
+        self.language_model.gates(&t_cond)
     }
 
     /// Runs the decoder stack for one prefill/step, exposed for
@@ -180,11 +181,11 @@ impl VoxtralRealtime {
     pub fn decode_step(
         &mut self,
         x: &Array,
-        t_cond: &Array,
+        gates: &[Array],
         causal: bool,
         caches: &mut [RotatingKvCache],
     ) -> Result<Array, Exception> {
-        self.language_model.forward(x, t_cond, causal, caches)
+        self.language_model.forward(x, gates, causal, caches)
     }
 
     /// Greedy/temperature-sampled next-token sampling from decoder logits,
@@ -243,7 +244,7 @@ impl VoxtralRealtime {
         let n_audio = audio_embeds.shape()[0];
 
         // t_cond uses n_delay_tokens ONLY (not n_left_pad, not prefix_len).
-        let t_cond = self.time_embedding.forward(N_DELAY_TOKENS as f32)?;
+        let gates = self.gates(N_DELAY_TOKENS as f32)?;
 
         let prefix_len = PREFIX_LEN;
         if n_audio < prefix_len as i32 {
@@ -263,7 +264,7 @@ impl VoxtralRealtime {
         // Prefill.
         let logits = self
             .language_model
-            .forward(&prefix_embeds, &t_cond, true, &mut caches)?;
+            .forward(&prefix_embeds, &gates, true, &mut caches)?;
 
         let bias = if logit_bias.is_empty() {
             None
@@ -294,7 +295,7 @@ impl VoxtralRealtime {
 
             let logits = self
                 .language_model
-                .forward(&step_embed, &t_cond, false, &mut caches)?;
+                .forward(&step_embed, &gates, false, &mut caches)?;
             let next_y = Self::sample_biased(&logits, temperature, bias.as_ref())?;
 
             let token_id: u32 = y.item_cast();

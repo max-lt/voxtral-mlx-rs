@@ -5,9 +5,10 @@
 use anyhow::Result;
 use mlx_rs::error::Exception;
 use mlx_rs::module::Module;
-use mlx_rs::nn::{self, QuantizedLinear};
+use mlx_rs::nn::QuantizedLinear;
 use mlx_rs::Array;
 
+use super::activation::gelu;
 use super::weights::WeightMap;
 
 pub struct AudioLanguageAdapter {
@@ -24,7 +25,7 @@ impl AudioLanguageAdapter {
     }
 
     pub fn forward(&mut self, x: &Array) -> Result<Array, Exception> {
-        let h = nn::gelu(self.w_in.forward(x)?)?;
+        let h = gelu(&self.w_in.forward(x)?)?;
         self.w_out.forward(&h)
     }
 }

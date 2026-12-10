@@ -9,8 +9,10 @@ use mlx_rs::error::Exception;
 use mlx_rs::fast::{scaled_dot_product_attention, ScaledDotProductAttentionMask};
 use mlx_rs::module::Module;
 use mlx_rs::nn::{self, QuantizedEmbedding, QuantizedLinear, RmsNorm};
+use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::Array;
 
+use super::activation::gelu;
 use super::cache::KvCache;
 use super::config::VoxtralConfig;
 use super::rotating_cache::{Cache, RotatingKvCache};
@@ -141,7 +143,7 @@ impl AdaptiveNorm {
     }
 
     fn forward(&mut self, t_cond: &Array) -> Result<Array, Exception> {
-        let h = nn::gelu(self.linear_in.forward(t_cond)?)?;
+        let h = gelu(&self.linear_in.forward(t_cond)?)?;
         self.linear_out.forward(&h)
     }
 }
@@ -183,7 +185,7 @@ impl DecoderLayer {
     fn forward<C: Cache>(
         &mut self,
         x: &Array,
-        t_cond: &Array,
+        gate: &Array,
         causal: bool,
         cache: &mut C,
     ) -> Result<Array, Exception> {
@@ -191,7 +193,6 @@ impl DecoderLayer {
             self.attention
                 .forward(&self.attn_norm.forward(x)?, causal, cache)?,
         )?;
-        let gate = self.ada_norm.forward(t_cond)?.add(Array::from_f32(1.0))?;
         let ffn_in = self.ffn_norm.forward(&h)?.multiply(gate)?;
         h.add(self.mlp.forward(&ffn_in)?)
     }
@@ -231,24 +232,39 @@ impl LanguageModel {
         self.embed_tokens.forward(ids)
     }
 
-    /// Runs the transformer stack + final norm + tied LM head, returning
-    /// logits. `causal`: `true` for prefill (plain causal mask, matches
-    /// Python's `mask="causal"`), `false` for single-step decode (no mask at
-    /// all, matches Python's `mask=None` — the cache holds exactly the
-    /// causally-valid prior context so none is needed).
+    /// The FiLM gate of each layer, `1 + ada_norm(t_cond)`. They depend on
+    /// `t_cond` only, so one set serves every step of a session.
+    pub fn gates(&mut self, t_cond: &Array) -> Result<Vec<Array>, Exception> {
+        let dtype = self.norm.weight.dtype();
+        let t_cond = t_cond.as_dtype(dtype)?;
+        let one = Array::from_f32(1.0).as_dtype(dtype)?;
+        let gates = self
+            .layers
+            .iter_mut()
+            .map(|layer| layer.ada_norm.forward(&t_cond)?.add(&one))
+            .collect::<Result<Vec<_>, _>>()?;
+        mlx_rs::transforms::eval(&gates)?;
+        Ok(gates)
+    }
+
+    /// Runs the transformer stack + final norm + tied LM head, returning the
+    /// logits of the last position. `causal`: `true` for prefill (plain
+    /// causal mask, matches Python's `mask="causal"`), `false` for single-step
+    /// decode (no mask at all, matches Python's `mask=None` — the cache holds
+    /// exactly the causally-valid prior context so none is needed).
     pub fn forward<C: Cache>(
         &mut self,
         x: &Array,
-        t_cond: &Array,
+        gates: &[Array],
         causal: bool,
         caches: &mut [C],
     ) -> Result<Array, Exception> {
-        let t_cond = t_cond.as_dtype(x.dtype())?;
         let mut h = x.clone();
-        for (layer, cache) in self.layers.iter_mut().zip(caches.iter_mut()) {
-            h = layer.forward(&h, &t_cond, causal, cache)?;
+        for ((layer, gate), cache) in self.layers.iter_mut().zip(gates).zip(caches.iter_mut()) {
+            h = layer.forward(&h, gate, causal, cache)?;
         }
-        let h = self.norm.forward(&h)?;
+        // Only the last position is sampled, and the head is the widest matmul.
+        let h = self.norm.forward(&h.index((.., -1.., ..)))?;
         self.embed_tokens.as_linear(&h)
     }
 
@@ -303,17 +319,16 @@ mod tests {
         // Prefill: fake 39-token prefix embeddings (BOS + 38 pad).
         let prefix_len = 39;
         let prefix_embeds = normal::<f32>(&[1, prefix_len, config.dim], None, None, None).unwrap();
+        let gates = lm.gates(&t_cond).unwrap();
         let logits = lm
-            .forward(&prefix_embeds, &t_cond, true, &mut caches)
+            .forward(&prefix_embeds, &gates, true, &mut caches)
             .unwrap();
-        assert_eq!(logits.shape(), &[1, prefix_len, config.vocab_size]);
+        assert_eq!(logits.shape(), &[1, 1, config.vocab_size]);
         assert_eq!(caches[0].offset(), prefix_len);
 
         // Single-token decode step.
         let step_embed = normal::<f32>(&[1, 1, config.dim], None, None, None).unwrap();
-        let logits2 = lm
-            .forward(&step_embed, &t_cond, false, &mut caches)
-            .unwrap();
+        let logits2 = lm.forward(&step_embed, &gates, false, &mut caches).unwrap();
         assert_eq!(logits2.shape(), &[1, 1, config.vocab_size]);
         assert_eq!(caches[0].offset(), prefix_len + 1);
     }

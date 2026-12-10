@@ -24,7 +24,7 @@
 use anyhow::{bail, Context, Result};
 use mlx_rs::module::Param;
 use mlx_rs::nn::{Embedding, Linear, QuantizedEmbedding, QuantizedLinear, RmsNorm};
-use mlx_rs::Array;
+use mlx_rs::{Array, Dtype};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -36,8 +36,15 @@ pub struct WeightMap {
 
 impl WeightMap {
     pub fn load<P: AsRef<Path>>(path: P, group_size: i32, bits: i32) -> Result<Self> {
-        let tensors = Array::load_safetensors(path.as_ref())
+        let mut tensors = Array::load_safetensors(path.as_ref())
             .with_context(|| format!("failed to load safetensors from {:?}", path.as_ref()))?;
+        // Activations take the dtype of these tensors, and bf16 rounds them
+        // to 8 significand bits.
+        for tensor in tensors.values_mut() {
+            if tensor.dtype() == Dtype::Bfloat16 {
+                *tensor = tensor.as_dtype(Dtype::Float16)?;
+            }
+        }
         Ok(Self {
             tensors,
             group_size,

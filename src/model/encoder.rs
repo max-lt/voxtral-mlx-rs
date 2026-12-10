@@ -25,6 +25,7 @@ use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::ops::{concatenate, pad};
 use mlx_rs::Array;
 
+use super::activation::gelu;
 use super::config::VoxtralConfig;
 use super::rotating_cache::{Cache, RotatingKvCache};
 use super::weights::WeightMap;
@@ -312,8 +313,8 @@ impl CausalWhisperEncoder {
         let mel_shape = mel.shape();
         let (n_mels, t) = (mel_shape[0], mel_shape[1]);
         let x = mel.transpose()?.reshape(&[1, t, n_mels])?.as_dtype(dtype)?;
-        let x = nn::gelu(self.conv1.forward(&x)?)?;
-        let mut x = nn::gelu(self.conv2.forward(&x)?)?;
+        let x = gelu(&self.conv1.forward(&x)?)?;
+        let mut x = gelu(&self.conv2.forward(&x)?)?;
 
         for layer in &mut self.layers {
             x = layer.forward(&x)?;
@@ -354,9 +355,9 @@ impl CausalWhisperEncoder {
             .as_dtype(dtype)?;
 
         let (conv1_out, new_conv1_tail) = self.conv1.forward_step(&x, conv1_tail)?;
-        let x = nn::gelu(conv1_out)?;
+        let x = gelu(&conv1_out)?;
         let (conv2_out, new_conv2_tail) = self.conv2.forward_step(&x, conv2_tail)?;
-        let mut x = nn::gelu(conv2_out)?;
+        let mut x = gelu(&conv2_out)?;
 
         for (layer, layer_cache) in self.layers.iter_mut().zip(cache.iter_mut()) {
             x = layer.forward_step(&x, layer_cache)?;
